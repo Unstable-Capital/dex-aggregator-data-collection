@@ -6,7 +6,9 @@ Handoff document for continuing collection on an archive node.
 
 Per-hop routing data from executed DEX aggregator swaps. Each record captures: which pools were used, in what order, with what amounts, and through which intermediate tokens. This is ground-truth execution data, not quotes.
 
-## KyberSwap Collection (Implemented)
+---
+
+## 1. KyberSwap (Implemented, 21M records collected)
 
 ### Source Contracts
 
@@ -46,7 +48,7 @@ Per-hop routing data from executed DEX aggregator swaps. Each record captures: w
 | Jan-Sep 2025 | Yes | **No** — executors didn't emit them |
 | Oct 2025+ | Yes | Yes |
 
-For pre-Oct 2025 route data, you need `eth_getTransactionReceipt` per tx and parse pool-native events (UniV3 Swap, UniV2 Swap, Curve TokenExchange, etc.). With an archive node this is free but slow (~10M receipts).
+For pre-Oct 2025 route data, you need `eth_getTransactionReceipt` per tx and parse pool-native events. With an archive node this is free but slow (~10M receipts).
 
 ### Known Executor Addresses (for reference, not used as filter)
 
@@ -59,8 +61,6 @@ For pre-Oct 2025 route data, you need `eth_getTransactionReceipt` per tx and par
 0x160AC9CF35903960Ed493264B16Ca6Dc3e308F8c  — mainnet (Jul-Sep 2025)
 ```
 
-New executors appear when KyberSwap deploys updates. The collector queries by topic (not address) so new executors are captured automatically.
-
 ### Output Format (NDJSON)
 
 ```json
@@ -69,90 +69,33 @@ New executors appear when KyberSwap deploys updates. The collector queries by to
   "txHash": "0x...",
   "blockNumber": 45414012,
   "swap": {
-    "srcToken": "0xC02aaA39...",
-    "dstToken": "0x833589fC...",
-    "srcSymbol": "WETH",
-    "dstSymbol": "USDC",
-    "spentAmount": "2000000000000000000",
-    "returnAmount": "4560123456",
-    "spentDisplay": "2.0",
-    "returnDisplay": "4560.123456"
+    "srcToken": "0xC02aaA39...", "dstToken": "0x833589fC...",
+    "srcSymbol": "WETH", "dstSymbol": "USDC",
+    "spentAmount": "2000000000000000000", "returnAmount": "4560123456",
+    "spentDisplay": "2.0", "returnDisplay": "4560.123456"
   },
-  "hops": [
-    {
-      "logIndex": 42,
-      "executor": "0x8F10B468...",
-      "pool": "0xdbc69982...",
-      "protocol": "UniswapV3",
-      "fee": 500,
-      "tokenIn": "0xC02aaA39...",
-      "tokenInSymbol": "WETH",
-      "tokenOut": "0x833589fC...",
-      "tokenOutSymbol": "USDC",
-      "amountIn": "1400000000000000000",
-      "amountOut": "3192086419",
-      "amountInDisplay": "1.4",
-      "amountOutDisplay": "3192.086419"
-    }
-  ]
+  "hops": [{
+    "logIndex": 42, "executor": "0x8F10B468...",
+    "pool": "0xdbc69982...", "protocol": "UniswapV3", "fee": 500,
+    "tokenIn": "0xC02aaA39...", "tokenInSymbol": "WETH",
+    "tokenOut": "0x833589fC...", "tokenOutSymbol": "USDC",
+    "amountIn": "1400000000000000000", "amountOut": "3192086419",
+    "amountInDisplay": "1.4", "amountOutDisplay": "3192.086419"
+  }]
 }
 ```
 
-### Route Types (4 categories, validated across 21M records)
-
-- **DIRECT** (~50%): Single pool hop
-- **SEQUENTIAL** (~40%): Multi-hop chain through intermediates (A→B→C)
-- **SPLIT** (~2%): Parallel legs to same output token
-- **SPLIT_SEQUENTIAL** (~7%): Combination of splits and hops
-
-### Normalizations Applied at Write Time
-
-| Raw | Normalized To | Why |
-|---|---|---|
-| `0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE` | Chain WETH address | Swapped uses ETH placeholder, hops use WETH |
-| `0xd9aAEc86B65D86f6A7B5B1b0c42FFA531710b6CA` (USDbC) | `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913` (USDC) | Base bridged USDC |
-
-### Protocol Identification
-
-Known pool addresses mapped to protocol names:
-
-```
-UniswapV4:      0x000000000004444c5dc75cB358380D2e3dE08A90
-1inchV6:        0x111111125421cA6dc452d289314280a0f8842A65
-SkyPSM:         0xA188EEC8F81263234dA3622A406892F3D630f98c
-SkySavings:     0x136f1EFcC3f8f88516B9E94110D56FDBfB1778d1
-LidoWstETH:     0x7f39C581F595B53c5cb19bD0b3f8dA6c935E2Ca0
-LidoStETH:      0x85B78AcA6Deae198fBF201c82DAF6Ca21942acc6
-EtherFiWeETH:   0xCd5fE23C85820F7B72D0926FC9b05b43E359b7ee
-Permit2Router:  0x00000000000014aA86C5d3c41765bb24e11bd701
-(+ more in collect.js KNOWN_PROTOCOLS map)
-```
-
-Pools not in the known map: check `fee()` via Multicall3. If it returns a uint24, it's UniswapV3. Otherwise "Unknown".
-
 ### Validation Rules
 
-**Errors** (structural problems, ~1.2% of records):
-- INPUT_MISMATCH: hop inputs don't sum to swap.spentAmount (>0.5%, positive direction)
-- OUTPUT_MISMATCH: hop outputs vs swap.returnAmount differs >25%
-- IMBALANCE: intermediate token produced vs consumed differs >5%
-- ORPHAN: intermediate consumed but never produced
+**Errors** (~1.2%): INPUT_MISMATCH (>0.5%), OUTPUT_MISMATCH (>25%), IMBALANCE (>5%), ORPHAN
 
-**Warnings** (known patterns, not bugs):
-- PROTOCOL_FEE: hops produce 0-25% more than user received (KyberSwap fee)
-- FEE_ON_TRANSFER_IN/OUT: tax tokens lose % on transfer
-- ZERO_IN/OUT: fee-on-transfer consumed entire amount
-- LEAK: intermediate produced but never consumed (wrapping outside Exchange events)
+**Warnings**: PROTOCOL_FEE (0-25% output fee), FEE_ON_TRANSFER_IN/OUT, ZERO_IN/OUT, LEAK
 
-**Info** (normal routing behavior):
-- SELF_SWAP: USDC→USDC arbitrage hops between pools
-- DUP_POOL_EDGE: same pool used multiple times (price-impact splitting)
+**Info**: SELF_SWAP (USDC arbitrage hops), DUP_POOL_EDGE (price-impact splitting)
 
----
+### What's Already Collected
 
-## What's Already Collected
-
-Location: `output/kyberswap/` (17.7 GB, 21M records)
+Location: `output/kyberswap/` (17.7 GB, 21M records, mainnet + Base)
 
 | File | Period | Records | Hop Data |
 |---|---|---|---|
@@ -163,61 +106,244 @@ Location: `output/kyberswap/` (17.7 GB, 21M records)
 | `kyberswap_2026-01-01_2026-04-01.ndjson` | Jan-Mar 2026 | 5.0M | Yes |
 | `kyberswap_2026-04-01_2026-05-01.ndjson` | Apr 2026 | 1.1M | Yes |
 
-Chains: Mainnet + Base. Arbitrum was collected for the first 24h of testing but not for the full backfill.
-
----
-
-## Archive Node Advantages
-
-With a local archive node, the RPC cost constraints that shaped our optimizations disappear:
-
-| Optimization | Still Needed? |
-|---|---|
-| getLogs instead of receipts | **Optional** — receipts are free now. But getLogs is still faster (batch vs per-tx) |
-| Multicall3 batching | **Optional** — individual eth_calls are free. Multicall still faster though |
-| Persistent token cache | **Still useful** — avoids redundant calls across runs |
-| Streaming output | **Still needed** — memory management for large datasets |
-| Bundled tx logIndex partitioning | **Still needed** — correctness fix, not cost optimization |
-| ETH/WETH normalization | **Still needed** — data consistency |
-
-### New Opportunities with Archive Node
-
-1. **Receipt-based collection for pre-Oct 2025**: Get full route data for the 9.3M records that currently have 0 hops. Parse pool-native Swap events from receipts.
-2. **Add Arbitrum**: Was skipped in backfill to save Infura credits. Free now.
-3. **Add `debug_traceTransaction`**: Get internal call traces for deeper route analysis (which contracts were called, in what order, with what calldata).
-4. **Block timestamps**: Add actual timestamps to records via `eth_getBlockByNumber`.
-5. **No rate limits**: Run at full disk I/O speed instead of 15 getLogs/sec.
-
----
-
-## Other Aggregators (Not Yet Implemented)
-
-| Aggregator | Method | Key Events/Data |
-|---|---|---|
-| **0x** | getLogs on Flash Wallet for `BridgeFill` | Protocol ID+name, tokens, amounts per hop |
-| **ParaSwap v6** | `getTransactionByHash` → decode calldata | Binary route encoding, needs per-executor decoder |
-| **ParaSwap v5** | `getTransactionByHash` → decode calldata | ABI-standard, simpler than v6 |
-| **1inch v6** | `getTransactionByHash` → decode calldata | `unoswap` packs pool in uint256, `swap` has executor data |
-| **Odos v2** | `getTransactionReceipt` → parse pool events | No per-hop events at all, receipt-only |
-| **Uniswap UR** | `getTransactionReceipt` → parse pool events | No router events, pool events only |
-
-Per-tx methods (`getTransactionByHash`, `getTransactionReceipt`) are expensive on Infura (~500K-2M calls/year/aggregator) but free on archive node.
-
----
-
-## CLI Reference
+### CLI
 
 ```bash
-# Collect a date range
 node kyberswap/collect.js --from 2026-01-01 --to 2026-04-01 --workers 4 --chains mainnet,base
-
-# Collect last N hours
-node kyberswap/collect.js --hours 24 --workers 4 --chains mainnet,base
-
-# Validate
 node kyberswap/validate.js kyberswap_2026-01-01_2026-04-01.ndjson
 ```
 
-Env: `.env` with `RPC_URL_MAINNET`, `RPC_URL_BASE`, `RPC_URL_ARBITRUM`.
-Cache: `cache/tokens.json`, `cache/pool_fees.json` — persistent across runs.
-Output: `output/kyberswap/kyberswap_<from>_<to>.ndjson`
+---
+
+## 2. ParaSwap V6 (Implemented, not yet run at scale)
+
+### Source Contracts
+
+- **Augustus V6**: `0x6A000F20005980200259B80c5102003040001068` (same all chains)
+- **No swap events.** V6 is gas-optimized assembly — emits zero events during swap execution.
+- **V5** (`0xDEF171Fe48CF0115B1d80b88dc8eAB59176FEe57`): emits `SwappedV3` but no per-hop data.
+
+### Collection Algorithm
+
+```
+1. eth_getLogs(topic=Transfer, topic2=paddedAugustusAddress)
+   → find txHashes where tokens were transferred TO Augustus V6
+   → deduplicate by txHash
+
+2. eth_getTransactionByHash per tx → raw calldata
+
+3. Decode calldata:
+   - Identify function selector (swap, multiSwap, megaSwap, etc.)
+   - Decode route params: pools, tokens, amounts, split percentages
+   - Encoding is executor-specific binary, not standard ABI
+
+4. Enrich tokens via Multicall3 (shared cache with KyberSwap)
+
+5. Write NDJSON
+```
+
+### Why Transfer Events (not Swap events)
+
+ParaSwap V6 emits nothing. But every swap involves ERC20 transfers through the router. Transfer is an indexed event with `to` as `topic2` — cheap to query.
+
+### Calldata Decoding
+
+ParaSwap V6 uses internal binary encoding for route data. The calldata contains:
+- Source/destination tokens and amounts
+- Per-hop pool addresses and swap directions
+- Split percentages for parallel routes
+
+Decoding requires understanding each executor's bytecode format. The `decode.js` file handles known selectors.
+
+### Cost Profile
+
+| Phase | RPC Method | Calls/day (Base) | Notes |
+|---|---|---|---|
+| Find txs | eth_getLogs | ~15 | Transfer events to Augustus |
+| Fetch calldata | eth_getTransactionByHash | ~4,600 | One per swap |
+| Enrich tokens | eth_call (Multicall3) | ~1 | Warm cache |
+
+**~375K credits/day on Infura. Free on archive node.** Credits dominated by per-tx getTransactionByHash (99%).
+
+### JSON-RPC Batching
+
+Batch 200 getTransactionByHash calls per HTTP request. Doesn't reduce credits but cuts wall time 4x (from 275ms to 41ms per batch of 200).
+
+### Scaling (Base only)
+
+| Period | Estimated txs | Wall time | Storage |
+|---|---|---|---|
+| 1 day | ~4,000 | ~6s | ~4 MB |
+| 1 month | ~120,000 | ~3 min | ~24 MB |
+| 1 year | ~1.7M | ~39 min | ~500 MB |
+
+### CLI
+
+```bash
+node paraswap/collect.js --from 2026-01-01 --to 2026-04-01 --workers 4 --chains mainnet,base
+```
+
+---
+
+## 3. 0x Settler (Implemented, not yet run at scale)
+
+### Source Contracts
+
+- **AllowanceHolder**: `0x0000000000001fF3684f28c67538d4D072C22734` (token approval entry)
+- **Deployer registry**: `0x00000000000004533Fe15556B1E086BB1A72cEae` — `ownerOf(2/3/4)` → current Settler
+- **Settler addresses rotate every 1-2 months.** Query the Deployer registry at runtime.
+- **No swap events.** Route data comes from receipt (pool events) + calldata decode.
+
+### Collection Algorithm
+
+```
+1. Get current Settler address:
+   Deployer.ownerOf(2) → Taker Settler
+   Deployer.ownerOf(3) → MetaTxn Settler
+   Deployer.ownerOf(4) → Intent Settler
+
+   For historical ranges: scan ERC721 Transfer events from Deployer
+   for tokenIds 2/3/4 to build the rotation timeline.
+
+2. eth_getLogs(topic=Transfer, topic2=paddedSettlerAddress)
+   → find txHashes, deduplicate
+
+3. Fetch receipt + transaction in parallel per tx:
+   - getTransactionReceipt → all event logs (for DEX swap events)
+   - getTransaction → calldata (for V4 token resolution)
+
+4. Parse DEX swap events from receipt (by topic0):
+   UniswapV3, V2, V4, PancakeV3, AlgebraIntegral,
+   Curve, BalancerV2, FluidDex, DODOV2
+
+5. Resolve tokens per hop:
+   - V3/V2: pool.token0(), pool.token1() (cached)
+   - V4: match swap amounts against Transfer events, or decode calldata
+   - Curve/Balancer: nearby Transfer events (±3 logIndex)
+   - DODOV2: tokens directly in event
+
+6. RFQ fallback: if no DEX events found, scan Transfers for
+   counterparty addresses that both send to and receive from Settler
+
+7. Calldata decode for remaining V4 gaps:
+   - Decode execute() → actions[] array
+   - Each action has a selector: UNISWAPV3, UNISWAPV2, UNISWAPV4, RFQ, etc.
+   - V3 path: custom packed [token0:20B][forkId:1B][fee:3B][sqrtPriceLimit:20B][token1:20B]
+   - V4 fills: state machine with caseKey determining token changes per fill
+
+8. Write NDJSON
+```
+
+### Settler Rotation (Historical Collection)
+
+Settler addresses rotate ~17 times/year on mainnet. For long ranges:
+1. Scan Deployer for ERC721 Transfer events for tokenIds 2, 3, 4
+2. Split query range into sub-ranges per Settler address
+3. Calldata selectors may differ between versions — fall back to event-only if decode fails
+
+### DEX Event Topics
+
+| Protocol | Topic0 |
+|---|---|
+| UniswapV3 | `0xc42079f94a6350d7...` |
+| UniswapV2 | `0xd78ad95fa46c994b...` |
+| UniswapV4 | `0x40e9cecb9f5f1f1c...` |
+| PancakeSwapV3 | `0x19b47279256b2a23...` |
+| AlgebraIntegral | `0x121cb44ee54098b1...` |
+| Curve (int128) | `0x8b3e96f2b889fa77...` |
+| Curve (uint256) | `0xb2e76ae99761dc13...` |
+| BalancerV2 | `0x2170c741c41531ae...` |
+| FluidDex | `0xdc004dbca4ef9c96...` |
+| DODOV2 | `0xc2c0245e056d5fb0...` |
+
+### Output Format (NDJSON)
+
+```json
+{
+  "chain": "base",
+  "txHash": "0x...",
+  "blockNumber": 12345678,
+  "gasUsed": "342613",
+  "entrypoint": "allowance_holder",
+  "swapType": "parallel_split_2",
+  "swap": {
+    "user": "0x...",
+    "inputToken": "0x...", "outputToken": "0x...",
+    "inputSymbol": "USDC", "outputSymbol": "ETH",
+    "inputAmount": "1000000000", "outputAmount": "435000000000000000",
+    "inputDisplay": "1000.0", "outputDisplay": "0.435"
+  },
+  "hops": [{
+    "logIndex": 42, "pool": "0x...",
+    "protocol": "UniswapV3", "fee": 500,
+    "tokenIn": "0x...", "tokenInSymbol": "USDC",
+    "tokenOut": "0x...", "tokenOutSymbol": "WETH",
+    "amountIn": "700000000", "amountOut": "304500000000000000",
+    "amountInDisplay": "700.0", "amountOutDisplay": "0.3045",
+    "splitPct": 70.0
+  }]
+}
+```
+
+### Cost Profile
+
+| Phase | RPC Method | Calls/hr (3 chains) |
+|---|---|---|
+| Deployer registry | eth_call | 9 |
+| Find txs | eth_getLogs | ~30 |
+| Fetch receipts | eth_getTransactionReceipt | ~2,400 |
+| Fetch calldata | eth_getTransactionByHash | ~2,400 |
+| Pool token0/1/fee | eth_call (cached) | ~400 unique |
+
+Wall time: ~10 min/hour of data across 3 chains. Free on archive node.
+
+### Known Limitations
+
+- V4 token resolution depends on calldata decode (version-coupled) or Transfer amount matching (fragile). ~1.4% of txs end up partial.
+- MetaTxn flow: `tx.from` is the relayer, not the user.
+- ERC-4337 bundled swaps appear as no_dex_swaps (<0.3%).
+
+### CLI
+
+```bash
+node 0x/collect.js --from 2026-01-01 --to 2026-04-01 --workers 4 --chains mainnet,base
+```
+
+---
+
+## Common Infrastructure
+
+### Shared Cache
+
+`cache/tokens.json` — 108K entries, `{chainId:address → {symbol, decimals}}`
+`cache/pool_fees.json` — 51K entries, `{chainId:address → fee|null}`
+
+Shared across all aggregator collectors. Warm cache eliminates most eth_call overhead.
+
+### Normalizations (all collectors)
+
+| Raw | Normalized To |
+|---|---|
+| `0xEeee...` (native ETH) | Chain WETH address |
+| `0xd9aAEc86...` (USDbC) | `0x833589fC...` (USDC on Base) |
+
+### Route Types (consistent across aggregators)
+
+- **DIRECT** (~50%): Single pool hop
+- **SEQUENTIAL** (~40%): Multi-hop chain (A→B→C)
+- **SPLIT** (~2%): Parallel legs to same output
+- **SPLIT_SEQUENTIAL** (~7%): Splits + hops combined
+
+### Archive Node Advantages
+
+| Benefit | Impact |
+|---|---|
+| Receipts are free | Enables 0x and Odos collection, pre-Oct 2025 KyberSwap routes |
+| No rate limits | Full disk I/O speed vs 15 getLogs/sec on Infura |
+| debug_traceTransaction | Internal call traces for deep route analysis |
+| Block timestamps | Add actual time to records |
+| Add Arbitrum | Was skipped in KyberSwap backfill to save credits |
+
+### Env Setup
+
+`.env` with `RPC_URL_MAINNET`, `RPC_URL_BASE`, `RPC_URL_ARBITRUM` pointing to archive node.
